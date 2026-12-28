@@ -1,0 +1,58 @@
+name: Fork check, waiting for the GIL
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    env:
+      T: test_switch_interval_with_frequent_gil_releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Commands
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo 'BUILD=cmd //c PCbuild\\build.bat -p x64 -c Release' >> "$GITHUB_ENV"
+            echo 'PY=PCbuild/amd64/python.exe' >> "$GITHUB_ENV"
+          else
+            ./configure -q
+            echo 'BUILD=make -s -j4' >> "$GITHUB_ENV"
+            [ "$RUNNER_OS" = macOS ] && echo 'PY=./python.exe' >> "$GITHUB_ENV" || echo 'PY=./python' >> "$GITHUB_ENV"
+          fi
+      - name: Build with ceval_gil.c of main
+        run: |
+          git checkout HEAD~2 -- Python/ceval_gil.c
+          $BUILD > build.log 2>&1 || { tail -50 build.log; exit 1; }
+      - name: Main
+        run: |
+          echo "RESULT main, longest wait in ms: $(for i in 1 2 3 4 5 6 7 8 9 10; do $PY fork_check/repro.py; done)"
+          ok=0; for i in 1 2 3 4 5 6 7 8 9 10; do $PY -m test test_threading -m $T > t.log 2>&1 && ok=$((ok+1)); done
+          echo "RESULT main, the PR's test passed $ok of 10"; grep -E "skipped|run=" t.log | head -3
+      - name: Build with the PR
+        run: |
+          git checkout HEAD -- Python/ceval_gil.c
+          touch Python/ceval_gil.c
+          $BUILD > build.log 2>&1 || { tail -50 build.log; exit 1; }
+      - name: PR
+        run: |
+          echo "RESULT PR, longest wait in ms: $(for i in 1 2 3 4 5 6 7 8 9 10; do $PY fork_check/repro.py; done)"
+          ok=0; for i in 1 2 3 4 5 6 7 8 9 10; do $PY -m test test_threading -m $T > t.log 2>&1 && ok=$((ok+1)); done
+          echo "RESULT PR, the PR's test passed $ok of 10"; grep -E "skipped|run=" t.log | head -3
